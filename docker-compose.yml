@@ -1,0 +1,170 @@
+name: bigdata-pipeline
+
+networks:
+  bigdata-net:
+    name: bigdata-net
+
+volumes:
+  namenode_data:
+  datanode_data:
+  kafka_data:
+  influxdb_data:
+  grafana_data:
+
+services:
+  # -------------------------------------------------------------------------
+  # HDFS (Storage)
+  # -------------------------------------------------------------------------
+  namenode:
+    image: bde2020/hadoop-namenode:2.0.0-hadoop3.2.1-java8
+    container_name: namenode
+    restart: unless-stopped
+    environment:
+      - CLUSTER_NAME=pipeline
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    ports:
+      - "9870:9870"
+      - "9000:9000"
+    volumes:
+      - namenode_data:/hadoop/dfs/name
+    networks: [bigdata-net]
+
+  datanode:
+    image: bde2020/hadoop-datanode:2.0.0-hadoop3.2.1-java8
+    container_name: datanode
+    restart: unless-stopped
+    depends_on: [namenode]
+    environment:
+      - SERVICE_PRECONDITION=namenode:9870
+      - CORE_CONF_fs_defaultFS=hdfs://namenode:9000
+    ports:
+      - "9864:9864"
+    volumes:
+      - datanode_data:/hadoop/dfs/data
+    networks: [bigdata-net]
+
+  # -------------------------------------------------------------------------
+  # Kafka (Message Highway) - KRaft mode (no Zookeeper)
+  # -------------------------------------------------------------------------
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: kafka
+    restart: unless-stopped
+    environment:
+      - KAFKA_NODE_ID=1
+      - KAFKA_PROCESS_ROLES=broker,controller
+      - KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      - KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      - KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      - KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_INTER_BROKER_LISTENER_NAME=PLAINTEXT
+      - KAFKA_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
+      - KAFKA_AUTO_CREATE_TOPICS_ENABLE=true
+      - KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1
+      - CLUSTER_ID=bigdata-lab-kraft-cluster-01
+    ports:
+      - "9092:9092"
+      - "9094:9094"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks: [bigdata-net]
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    depends_on: [kafka]
+    ports:
+      - "8080:8080"
+    environment:
+      - KAFKA_CLUSTERS_0_NAME=pipeline
+      - KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS=kafka:9092
+    networks: [bigdata-net]
+
+  # -------------------------------------------------------------------------
+  # Flume (The Bridge from Logs to Kafka) - FIXED IMAGE HERE
+  # -------------------------------------------------------------------------
+  flume:
+    image: bde2020/flume:latest
+    container_name: flume
+    depends_on: [kafka]
+    entrypoint: []
+    volumes:
+      - ./logs:/tmp/logs
+      - ./flume/conf/flume-kafka.conf:/opt/flume-config/flume.conf
+    command: /app/bin/flume-ng agent -n agent -c conf -f /opt/flume-config/flume.conf
+    networks: [bigdata-net]
+
+ 
+  # -------------------------------------------------------------------------
+  # Flume (Kafka to HDFS)
+  # -------------------------------------------------------------------------
+  flume-hdfs:
+    image: bde2020/flume:latest
+    container_name: flume-hdfs
+    depends_on: [kafka, namenode]
+    entrypoint: []
+    volumes:
+      - ./flume/lib/commons-configuration-1.6.jar:/usr/local/apache-flume/current/lib/commons-configuration-1.6.jar
+      - ./flume/conf/flume-hdfs.conf:/opt/flume-config/flume-hdfs.conf
+      - ./flume/conf/log4j.properties:/opt/flume-config/log4j.properties
+      - ./flume/lib/kafka-clients-0.11.0.0.jar:/usr/local/apache-flume/current/lib/kafka-clients-0.11.0.0.jar
+      - ./flume/lib/flume-ng-kafka-source-1.7.0.jar:/usr/local/apache-flume/current/lib/flume-ng-kafka-source-1.7.0.jar
+      - ./flume/lib/hadoop-common-2.7.3.jar:/usr/local/apache-flume/current/lib/hadoop-common-2.7.3.jar
+      - ./flume/lib/hadoop-hdfs-2.7.3.jar:/usr/local/apache-flume/current/lib/hadoop-hdfs-2.7.3.jar
+      - ./flume/lib/hadoop-auth-2.7.3.jar:/usr/local/apache-flume/current/lib/hadoop-auth-2.7.3.jar
+      - ./flume/lib/hadoop-annotations-2.7.3.jar:/usr/local/apache-flume/current/lib/hadoop-annotations-2.7.3.jar
+      - ./flume/lib/htrace-core-3.1.0-incubating.jar:/usr/local/apache-flume/current/lib/htrace-core-3.1.0-incubating.jar
+      - ./flume/lib/commons-io-2.4.jar:/usr/local/apache-flume/current/lib/commons-io-2.4.jar
+    command: /app/bin/flume-ng agent -n agent -c /opt/flume-config -f /opt/flume-config/flume-hdfs.conf -Dflume.root.logger=INFO,console
+    networks: [bigdata-net]
+  # -------------------------------------------------------------------------
+  # Spark (Real-time Processing)
+  # -------------------------------------------------------------------------
+  spark-master:
+    image: bde2020/spark-master:3.3.0-hadoop3.3
+    container_name: spark-master
+    environment:
+      - INIT_DAEMON_STEP=setup_spark
+      - INFLUX_TOKEN=${INFLUX_TOKEN}
+    ports:
+      - "8081:8080"
+      - "7077:7077" 
+    volumes:
+      - ./spark/spark_app.py:/opt/spark-apps/spark_app.py
+      - ./spark/train_analysis.py:/opt/spark-apps/train_analysis.py 
+    networks: [bigdata-net]
+
+  spark-worker:
+    image: bde2020/spark-worker:3.3.0-hadoop3.3
+    container_name: spark-worker
+    depends_on: [spark-master]
+    environment:
+      - SPARK_MASTER=spark://spark-master:7077
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_CORES=2
+    ports:
+      - "8082:8081"
+    networks: [bigdata-net]
+
+ 
+  # -------------------------------------------------------------------------
+  # InfluxDB & Grafana (Storage & Dashboard)
+  # -------------------------------------------------------------------------
+  influxdb:
+    image: influxdb:2.7
+    container_name: influxdb
+    ports:
+      - "8086:8086"
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+    networks: [bigdata-net]
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    depends_on: [influxdb]
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+    networks: [bigdata-net]
