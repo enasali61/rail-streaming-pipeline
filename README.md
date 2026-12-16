@@ -3,10 +3,7 @@
 An end-to-end **streaming + batch data pipeline** built on live Finnish train data from the [Digitraffic](https://www.digitraffic.fi/en/railway-traffic/) REST API. Live train positions, speeds and delays are ingested through Flume and Kafka, processed with Spark Structured Streaming, served to a real-time Grafana dashboard through InfluxDB, and archived in HDFS for batch analytics with Spark.
 
 Everything runs locally with a single `docker compose up`.
-
-![Architecture](docs/architecture.png)
-
-![Dashboard](docs/dashboard.png)
+<img width="1865" height="620" alt="Screenshot (429)" src="https://github.com/user-attachments/assets/f1f800d8-4c38-46ee-b17b-96faf5397388" />
 
 ## Features
 
